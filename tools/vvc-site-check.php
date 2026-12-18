@@ -2,10 +2,23 @@
 // vvc 서버: 코디야 홈피 하나를 기준 템플릿(tpl.codiya.kr)과 비교해서 보여 줘요 (아무것도 안 바꿈 · 비밀번호는 안 보여 줌)
 // 사용: curl -fsSL https://raw.githubusercontent.com/akadisme/codiya-deploy/main/tools/vvc-site-check.php | sudo php -- 보령엘리체헤리티지
 $name = trim($argv[1] ?? ''); if ($name === '') { echo "홈피 이름을 넣어 주세요\n"; exit(1); }
-$puny = function_exists('idn_to_ascii') ? idn_to_ascii($name, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46) : $name;
-$id = preg_replace('/^xn--/', '', strtolower((string)$puny));
-$dir = '/var/www/cdy'.$id;
-if (!is_dir($dir)) { $g = glob('/var/www/cdy*'.$id.'*'); $dir = $g ? $g[0] : ''; }
+$name = preg_replace('/\s+/u', '', implode('', array_slice($argv, 1))); // 띄어쓰기가 들어가도 괜찮게
+function puny($s) { // 한글 주소 → xn-- 글자 (intl 없어도)
+  $cp = array(); foreach (preg_split('//u', $s, -1, PREG_SPLIT_NO_EMPTY) as $ch) $cp[] = mb_ord($ch, 'UTF-8');
+  $out = ''; foreach ($cp as $c) if ($c < 128) $out .= chr($c); $b = $h = strlen($out); if ($b) $out .= '-';
+  $n = 128; $delta = 0; $bias = 72; $adapt = function ($d, $np, $first) { $d = $first ? intdiv($d, 700) : intdiv($d, 2); $d += intdiv($d, $np); $k = 0; while ($d > 455) { $d = intdiv($d, 35); $k += 36; } return $k + intdiv(36 * $d, $d + 38); };
+  $dig = function ($d) { return chr($d < 26 ? $d + 97 : $d + 22); };
+  while ($h < count($cp)) { $m = PHP_INT_MAX; foreach ($cp as $c) if ($c >= $n && $c < $m) $m = $c; $delta += ($m - $n) * ($h + 1); $n = $m;
+    foreach ($cp as $c) { if ($c < $n) $delta++; if ($c == $n) { $q = $delta; for ($k = 36; ; $k += 36) { $t = $k <= $bias ? 1 : ($k >= $bias + 26 ? 26 : $k - $bias); if ($q < $t) break; $out .= $dig($t + ($q - $t) % (36 - $t)); $q = intdiv($q - $t, 36 - $t); } $out .= $dig($q); $bias = $adapt($delta, $h + 1, $h == $b); $delta = 0; $h++; } }
+    $delta++; $n++; }
+  return $out;
+}
+$id = strtolower(puny($name));
+$dir = '';
+foreach (array('/var/www/cdy'.$id, '/var/www/'.$id) as $d) if (is_dir($d)) { $dir = $d; break; }
+if (!$dir) { $g = glob('/var/www/*'.$id.'*', GLOB_ONLYDIR); $dir = $g ? $g[0] : ''; }
+if (!$dir) foreach (glob('/var/www/*/data/premium.json') ?: array() as $f) { $j = json_decode((string)@file_get_contents($f), true); if (is_array($j) && preg_replace('/\s+/u', '', (string)($j['site_name'] ?? '')) === $name) { $dir = dirname(dirname($f)); break; } }
+echo "   (주소 글자: xn--$id)\n";
 echo "🏠 $name → ".($dir ?: '❌ 폴더 못 찾음')."\n"; if (!$dir) exit(1);
 $dbc = (string)@file_get_contents($dir.'/data/dbconfig.php');
 preg_match("/G5_MYSQL_DB'\s*,\s*'([^']+)'/", $dbc, $m); $db = $m[1] ?? '';
