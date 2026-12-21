@@ -10,10 +10,9 @@ echo "📦 GitHub 최신 앱: $VER  ($V)"
 curl -fsSL "https://github.com/akadisme/codiya-app/raw/builds/codiya-app.apk" -o "$T/a.apk"
 S=$(stat -c %s "$T/a.apk"); [ "$S" -gt 3000000 ] || { echo "❌ 앱 파일을 제대로 받지 못했어요 ($S B)"; exit 1; }
 head -c 2 "$T/a.apk" | grep -q PK || { echo "❌ 앱 파일 모양이 아니에요"; exit 1; }
-DST=$(find /var/www -maxdepth 4 -name codiya.apk -not -path "*/.git/*" 2>/dev/null | head -1)
-[ -n "$DST" ] || DST=/var/www/api/public/codiya.apk
+DST=/var/www/api/public/codiya.apk   # api.codiya.kr/codiya.apk = [앱 받기] 가 내려주는 파일
 [ -f "$DST" ] && cp -p "$DST" "$DST.old"
-install -m 644 "$T/a.apk" "$DST"; chown ubuntu:www-data "$DST" 2>/dev/null || true
+install -m 644 -o www-data -g www-data "$T/a.apk" "$DST"
 echo "✅ 앱 파일 바꿈: $DST ($(($S/1024/1024))MB · 예전 것은 codiya.apk.old)"
 # 앱 관리 '최신 버전'
 DB=$(grep -o "G5_MYSQL_DB'\s*,\s*'[^']*" /var/www/html/data/dbconfig.php | sed "s/.*'//")
