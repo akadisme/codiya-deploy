@@ -1,0 +1,15 @@
+#!/bin/bash
+# 코디야 서버: 영상 서버 연결 저장 — sudo codiya-video-link http://영상서버주소:8090 토큰
+URL="$1"; TOK="$2"
+[ "$(id -u)" = "0" ] || { echo "❌ sudo 를 붙여 주세요"; exit 1; }
+echo "$URL" | grep -qE '^http://[0-9.]+:[0-9]+$' || { echo "❌ 주소 모양이 이상해요: $URL"; exit 1; }
+echo "$TOK" | grep -qE '^[0-9a-f]{32,}$' || { echo "❌ 토큰 모양이 이상해요"; exit 1; }
+if curl -fs -m 8 -H "X-Token: $TOK" "$URL/ping" >/dev/null; then
+  F=/var/www/html/data/codiya_video.json
+  printf '{"url":"%s","token":"%s"}' "$URL" "$TOK" > $F; chown www-data:www-data $F; chmod 640 $F
+  echo "✅ 영상 서버에 연결했어요 → codiya.kr/my/video.php"
+else
+  echo "❌ 영상 서버에 닿지 않아요."
+  echo "   라이트세일 › 영상 서버 › 네트워킹 › 방화벽에 [사용자 지정 · TCP · 8090] 을 추가하고,"
+  echo "   '다음으로 제한'에 코디야 서버의 고정 IP 를 넣은 뒤 다시 넣어 주세요."
+fi
