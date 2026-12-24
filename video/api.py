@@ -3,17 +3,21 @@
 코디야 서버(관리자 화면)만 부르도록 X-Token 으로 막아요. 토큰은 /etc/cdvideo/token (설치할 때 자동으로 만들어요)
   GET  /ping                         상태 (메모리 · 자막 모델)
   GET  /voices                       AI 성우 목록
-  POST /upload?job=&kind=clip|bgm&n=&seq=&last=   파일 조각 올리기 (seq 0 이면 새로)
+  POST /upload?job=&kind=clip|bgm|img&n=&seq=&last=   파일 조각 올리기 (seq 0 이면 새로)
   POST /start?job=      (json 설정)  만들기 시작
   POST /rerender?job=   (json {subs})  자막 고쳐서 다시 만들기
   GET  /status?job=
   GET  /file?job=&name=              결과 파일 받기
   POST /delete?job=
+  GET  /fonts                        내 글꼴 목록     POST /font?name=&seq=  글꼴 올리기(조각)
+  POST /fontdel?name=                글꼴 지우기      GET  /fontfile?name=   글꼴 파일 (미리보기용)
 """
 import json, os, re, shutil, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = '/var/cdvideo/jobs'
+FONTS = '/var/cdvideo/fonts'
+FONT_RE = r'[0-9A-Za-z가-힣_.\- ]{1,80}\.(ttf|otf|TTF|OTF)'
 TOKEN = open('/etc/cdvideo/token').read().strip()
 CONF = json.load(open('/etc/cdvideo/conf.json'))
 VOICES = [
@@ -80,18 +84,47 @@ class H(BaseHTTPRequestHandler):
             return self.ok(model=CONF.get('model'), ram_mb=CONF.get('ram_mb'), free_gb=round(st.f_bavail * st.f_frsize / 1e9, 1), busy=busy, ver=CONF.get('ver', ''))
         if p == '/voices':
             return self.ok(voices=VOICES)
+        if p in ('/fonts', '/font', '/fontdel', '/fontfile'):
+            os.makedirs(FONTS, exist_ok=True)
+            if p == '/fonts':
+                return self.ok(fonts=[{'name': x, 'size': os.path.getsize(os.path.join(FONTS, x))} for x in sorted(os.listdir(FONTS)) if re.fullmatch(FONT_RE, x)])
+            name = q.get('name', '')
+            if not re.fullmatch(FONT_RE, name):
+                return self.err('글꼴 파일 이름은 .ttf · .otf 로 끝나야 해요 (특수문자 빼고)')
+            f = os.path.join(FONTS, name)
+            if p == '/font' and method == 'POST':
+                seq = int(q.get('seq', '0') or 0)
+                with open(f, 'wb' if seq == 0 else 'ab') as fp:
+                    fp.write(self.body())
+                if os.path.getsize(f) > 40 * 1024 * 1024:
+                    os.remove(f)
+                    return self.err('글꼴 파일이 너무 커요 (40MB까지)')
+                return self.ok(size=os.path.getsize(f))
+            if p == '/fontdel' and method == 'POST':
+                if os.path.isfile(f):
+                    os.remove(f)
+                return self.ok()
+            if p == '/fontfile' and os.path.isfile(f):
+                self.send_response(200)
+                self.send_header('Content-Type', 'font/otf' if f.lower().endswith('.otf') else 'font/ttf')
+                self.send_header('Content-Length', str(os.path.getsize(f)))
+                self.end_headers()
+                with open(f, 'rb') as fp:
+                    shutil.copyfileobj(fp, self.wfile, 1024 * 256)
+                return
+            return self.err('글꼴이 없어요', 404)
         job = q.get('job', '')
         d = jdir(job)
         if not d:
             return self.err('작업 번호가 이상해요')
         if p == '/upload' and method == 'POST':
             kind = q.get('kind', 'clip')
-            if kind not in ('clip', 'bgm'):
+            if kind not in ('clip', 'bgm', 'img'):
                 return self.err('kind')
             n = int(q.get('n', '0') or 0)
             seq = int(q.get('seq', '0') or 0)
             os.makedirs(os.path.join(d, 'in'), exist_ok=True)
-            f = os.path.join(d, 'in', 'bgm.bin' if kind == 'bgm' else 'clip%02d.bin' % n)
+            f = os.path.join(d, 'in', 'bgm.bin' if kind == 'bgm' else ('img%02d.bin' if kind == 'img' else 'clip%02d.bin') % n)
             data = self.body()
             with open(f, 'wb' if seq == 0 else 'ab') as fp:
                 fp.write(data)

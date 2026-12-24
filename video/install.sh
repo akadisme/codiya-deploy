@@ -23,7 +23,10 @@ if [ "$RAM" -lt 3500 ] && [ -z "$(swapon --noheadings 2>/dev/null)" ]; then
 fi
 MODEL=small; [ "$RAM" -ge 3500 ] && MODEL=medium
 mkdir -p /opt/cdvideo /var/cdvideo/jobs /etc/cdvideo
-for f in api.py worker.py make.py; do curl -fsSL "https://raw.githubusercontent.com/$REPO/main/video/$f?t=$(date +%s)" -o /opt/cdvideo/$f; done
+SHA=$(curl -fsSL "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null | grep -m1 '"sha"' | cut -d'"' -f4); [ -n "$SHA" ] || SHA=main
+for f in api.py worker.py make.py; do curl -fsSL "https://raw.githubusercontent.com/$REPO/$SHA/video/$f" -o /opt/cdvideo/$f; done
+curl -fsSL "https://raw.githubusercontent.com/$REPO/$SHA/video/update.sh" -o /usr/local/bin/cdvideo-update && chmod 755 /usr/local/bin/cdvideo-update
+mkdir -p /var/cdvideo/fonts
 [ -s /etc/cdvideo/token ] || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/cdvideo/token; chmod 600 /etc/cdvideo/token; }
 echo "{\"model\":\"$MODEL\",\"ram_mb\":$RAM,\"port\":8090,\"ver\":\"$(date +%Y%m%d)\"}" > /etc/cdvideo/conf.json
 echo "⏳ 자막 모델($MODEL) 내려받는 중…"

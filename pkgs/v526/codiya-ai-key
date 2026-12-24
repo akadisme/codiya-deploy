@@ -1,0 +1,9 @@
+#!/bin/bash
+# 코디야 AI 키 넣기 (동영상 제작 · AI 제목 · 설명 쓰기) — 키는 화면에 안 보이게 입력돼요
+[ "$(id -u)" = "0" ] || { echo "❌ sudo 를 붙여 주세요"; exit 1; }
+F=/var/www/html/data/codiya_ai.json
+read -rsp "🔑 Anthropic API 키를 붙여 넣고 Enter (화면에 안 보여요): " K </dev/tty; echo
+K=$(echo -n "$K" | tr -d ' \r\n')
+case "$K" in sk-ant-*) ;; *) echo "❌ sk-ant- 로 시작하는 키가 아니에요 → 저장 안 함"; exit 1;; esac
+printf '{"key":"%s","model":"claude-sonnet-5-5"}' "$K" > $F && chown www-data:www-data $F && chmod 640 $F
+echo "✅ AI 키 저장했어요 → codiya.kr/my/video.php 에서 [✨ AI로 제목 · 설명 · 문구 만들기]를 눌러 보세요"
