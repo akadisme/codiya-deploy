@@ -217,15 +217,21 @@ class Job:
                   'Style: Sub,%s,74,&H00FFFFFF,&H00FFFFFF,&H00151515,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,520,1' % FONT_NAME]
             n = 13
         else:
-            st = ['Style: Title,%s,54,&H00FFFFFF,&H00FFFFFF,%s,%s,-1,0,0,0,100,100,0,0,3,16,0,7,46,46,38,1' % (FONT_NAME, col, col),
+            mr = 46 + (self.phone_w(phone, 50) + 90 if phone else 0)  # 제목이 오른쪽 위 대표번호 밑으로 안 들어가게
+            st = ['Style: Title,%s,54,&H00FFFFFF,&H00FFFFFF,%s,%s,-1,0,0,0,100,100,0,0,3,16,0,7,46,%d,38,1' % (FONT_NAME, col, col, mr),
                   'Style: Phone,%s,50,&H0000E5FF,&H0000E5FF,%s,%s,-1,0,0,0,100,100,0,0,3,14,0,3,46,46,40,1' % (FONT_NAME, col, col),
                   'Style: Sub,%s,60,&H00FFFFFF,&H00FFFFFF,&H00151515,&H64000000,-1,0,0,0,100,100,0,0,1,5,2,2,160,160,130,1' % FONT_NAME]
             n = 26
         ev = []
+        self.tlines = 1
         if title:
+            if vert:  # 쇼츠: 제목이 길면 화면 밖으로 잘리지 않게 줄 나눔 (최대 3줄)
+                tl = wrap(self.o.get('title') or '', 13)[:3]
+                self.tlines = len(tl)
+                title = '\\N'.join(esc(x) for x in tl)
             ev.append('Dialogue: 0,%s,%s,Title,,0,0,0,,%s' % (asstime(0), asstime(total), title))
         if phone:
-            ev.append('Dialogue: 0,%s,%s,Phone,,0,0,0,,☎ %s' % (asstime(0), asstime(total), phone))
+            ev += self.phone_dance(phone, total, X, vert)
         for s in subs or []:
             lines = wrap(s['t'], n)
             # 길면 두 줄씩 나눠서 차례로
@@ -239,6 +245,45 @@ class Job:
         f = self.p('v.ass' if vert else 'h.ass')
         open(f, 'w', encoding='utf-8').write(txt)
         return f
+
+    @staticmethod
+    def phone_w(phone, fs):
+        return int((len(phone) * 0.6 + 1.3) * fs)
+
+    def phone_dance(self, phone, total, X, vert):
+        """대표번호: 오른쪽 위에서 계속 움직여요 (위아래 통통 → 좌우 흔들 → 한 바퀴 회전 → 커졌다 작아졌다)"""
+        fs = 72 if vert else 50
+        w = self.phone_w(phone, fs)
+        cx = X - (40 if vert else 46) - 14 - w // 2
+        cy = (150 + 112 * getattr(self, 'tlines', 1) + 70) if vert else 40 + fs // 2 + 8
+        a = 1.4 if vert else 1.0
+        # (길이초, 시작 dx,dy,회전,크기 → 끝 dx,dy,회전,크기)  회전: 글자 판이 Y축으로 한 바퀴
+        k = [(0, 0, 0, 100), (0, -16, 0, 104), (0, 0, 0, 100), (0, -12, 0, 103), (0, 0, 0, 100),
+             (-14, 0, -5, 100), (14, 0, 5, 100), (-14, 0, -5, 100), (14, 0, 5, 100), (0, 0, 0, 100),
+             ('spin',), (0, 0, 0, 100), (0, 0, 0, 114), (0, 0, 0, 100), (0, 0, 0, 114), (0, 0, 0, 100)]
+        steps = []
+        for i in range(len(k) - 1):
+            if k[i] == ('spin',) or k[i + 1] == ('spin',):
+                continue
+            steps.append((0.22, k[i], k[i + 1]))
+            if k[i + 1] == (0, 0, 0, 100) and i + 2 < len(k) and k[i + 2] == ('spin',):
+                steps.append((0.7, 'spin', None))
+        txt = '☎ ' + esc(phone)
+        ev, t = [], 0.0
+        while t < total - 0.01:
+            for d, f, g in steps:
+                if t >= total - 0.01:
+                    break
+                e = min(total, t + d); ms = int((e - t) * 1000)
+                if f == 'spin':
+                    tag = '\\an5\\pos(%d,%d)\\fry0\\t(0,%d,\\fry360)' % (cx, cy, ms)
+                else:
+                    x1, y1 = cx + f[0] * a, cy + f[1] * a; x2, y2 = cx + g[0] * a, cy + g[1] * a
+                    tag = ('\\an5\\move(%d,%d,%d,%d)\\org(%d,%d)\\frz%d\\fscx%d\\fscy%d\\t(0,%d,\\frz%d\\fscx%d\\fscy%d)'
+                           % (x1, y1, x2, y2, cx, cy, f[2], f[3], f[3], ms, g[2], g[3], g[3]))
+                ev.append('Dialogue: 0,%s,%s,Phone,,0,0,0,,{%s}%s' % (asstime(t), asstime(e), tag, txt))
+                t = e
+        return ev
 
     # ---------- 4. 썸네일 · 표지 · 끝 화면 (그림) ----------
     def pick_frame(self, v):
