@@ -659,6 +659,11 @@ class Job:
 
     def run(self):
         t0 = time.time()
+        sj = os.path.join(self.out, 'subs.json')
+        if self.j.get('stage') == 'decor' and os.path.isfile(self.p('voiced.mp4')) and os.path.isfile(sj):
+            # 글자 · 이미지 · 대표번호만 고쳤을 때: 목소리 · 자막은 그대로 두고 꾸미기만 다시
+            self.render(self.p('voiced.mp4'), json.load(open(sj)))
+            return int(time.time() - t0)
         if self.j.get('stage') == 'render' and os.path.isfile(self.p('base.mp4')):
             base = self.p('base.mp4')
         else:

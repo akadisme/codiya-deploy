@@ -34,16 +34,25 @@ function cdv_call($path, $q = array(), $body = null, $timeout = 60)
     if (empty($j['ok'])) return array(null, $j['msg'] ?? '영상 서버에서 거절했어요');
     return array($j, '');
 }
-/** 영상 서버 파일 그대로 흘려보내기 */
+/** 영상 서버 파일 그대로 흘려보내기 (앞뒤로 옮겨 보기 · 부분 받기 지원) */
 function cdv_stream($path, $q, $ctype, $dlname = '')
 {
     global $cf;
     @session_write_close(); while (ob_get_level()) @ob_end_clean();
-    header('Content-Type: '.$ctype);
-    if ($dlname !== '') header("Content-Disposition: attachment; filename*=UTF-8''".rawurlencode($dlname));
+    $hd = array('X-Token: '.$cf['token']);
+    if (!empty($_SERVER['HTTP_RANGE']) && preg_match('/^bytes=\d*-\d*$/', $_SERVER['HTTP_RANGE'])) $hd[] = 'Range: '.$_SERVER['HTTP_RANGE'];
+    $sent = false;
     $ch = curl_init(rtrim($cf['url'], '/').$path.'?'.http_build_query($q));
-    curl_setopt_array($ch, array(CURLOPT_HTTPHEADER => array('X-Token: '.$cf['token']), CURLOPT_CONNECTTIMEOUT => 6, CURLOPT_TIMEOUT => 0,
-        CURLOPT_WRITEFUNCTION => function ($c, $d) { echo $d; @flush(); return strlen($d); }));
+    curl_setopt_array($ch, array(CURLOPT_HTTPHEADER => $hd, CURLOPT_CONNECTTIMEOUT => 6, CURLOPT_TIMEOUT => 0,
+        CURLOPT_HEADERFUNCTION => function ($c, $h) {
+            if (preg_match('~^HTTP/\S+\s+(\d+)~', $h, $m)) http_response_code((int)$m[1]);
+            elseif (preg_match('/^(Content-Length|Content-Range|Accept-Ranges):/i', $h)) header(trim($h));
+            return strlen($h);
+        },
+        CURLOPT_WRITEFUNCTION => function ($c, $d) use (&$sent, $ctype, $dlname) {
+            if (!$sent) { header('Content-Type: '.$ctype); if ($dlname !== '') header("Content-Disposition: attachment; filename*=UTF-8''".rawurlencode($dlname)); $sent = true; }
+            echo $d; @flush(); return strlen($d);
+        }));
     curl_exec($ch); curl_close($ch); exit;
 }
 /** AI (Claude) 부르기 → 글 */
@@ -74,7 +83,7 @@ $FONT_RE = '/^[0-9A-Za-z가-힣_.\- ]{1,80}\.(ttf|otf|TTF|OTF)$/u';
 if ($act === 'file') {
     $name = preg_replace('/[^a-z0-9_.]/', '', (string)($_GET['name'] ?? ''));
     if (!$cf || $job === '' || $name === '') exit;
-    $types = array('mp4' => 'video/mp4', 'jpg' => 'image/jpeg', 'txt' => 'text/plain; charset=utf-8', 'json' => 'application/json');
+    $types = array('mp4' => 'video/mp4', 'jpg' => 'image/jpeg', 'bin' => 'image/jpeg', 'txt' => 'text/plain; charset=utf-8', 'json' => 'application/json');
     $dl = '';
     if (!empty($_GET['dl'])) { $t = ''; foreach (cdv_jobs() as $x) if ($x['job'] === $job) $t = $x['title']; $dl = ($t !== '' ? preg_replace('/[\\\\\/:*?"<>|\s]+/u', '_', $t).'_' : '').$name; }
     cdv_stream('/file', array('job' => $job, 'name' => $name), $types[pathinfo($name, PATHINFO_EXTENSION)] ?? 'application/octet-stream', $dl);
@@ -139,6 +148,12 @@ if ($act !== '') {
         list($r, $e) = cdv_call('/rerender', array('job' => $job), json_encode(array('subs' => is_array($subs) ? $subs : array()), JSON_UNESCAPED_UNICODE));
         cdv_out($r ? array('ok' => true) : array('ok' => false, 'msg' => $e));
     }
+    if ($act === 'redecor') { // 글자 · 이미지 · 대표번호 고쳐서 다시 만들기 (목소리 · 자막은 그대로)
+        $o = json_decode((string)($_POST['opts'] ?? '{}'), true); if (!is_array($o)) $o = array();
+        list($r, $e) = cdv_call('/rerender', array('job' => $job), json_encode(array('opts' => $o, 'stage' => 'decor'), JSON_UNESCAPED_UNICODE));
+        if ($r) { $all = cdv_jobs(); foreach ($all as &$x) if ($x['job'] === $job && isset($o['title'])) $x['title'] = (string)$o['title']; unset($x); cdv_save_jobs($all); }
+        cdv_out($r ? array('ok' => true) : array('ok' => false, 'msg' => $e));
+    }
     if ($act === 'del') {
         cdv_call('/delete', array('job' => $job), '');
         cdv_save_jobs(array_filter(cdv_jobs(), function ($x) use ($job) { return $x['job'] !== $job; }));
@@ -194,6 +209,7 @@ include_once(G5_PATH.'/head.php');
 .cdv-btns .cd-btn{height:36px;font-size:14px}
 .cdv-subs textarea{width:100%;min-height:180px;font-size:14px;line-height:1.6;padding:10px;border:1px solid #DCE5E8;border-radius:10px;box-sizing:border-box}
 .cdv-err{color:#C62828;font-weight:700}
+.cdv.ed .nw{display:none!important}
 .cdv-cols{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
 .cdv-cols button{height:30px;padding:0 10px;border:1px solid #CCD6DB;border-radius:8px;background:#fff;font-size:13px;font-weight:700;cursor:pointer}
 .cdv-cols button i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:4px;vertical-align:-1px;border:1px solid rgba(0,0,0,.25)}
@@ -218,7 +234,7 @@ include_once(G5_PATH.'/head.php');
 .cdv-form{border:2px solid #0AA394;border-radius:12px;padding:12px 14px;background:#F7FCFB;margin:8px 0;display:none}
 .cdv-items{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .cdv-it{display:flex;gap:8px;align-items:center;border:1px solid #E1E8EB;border-radius:10px;padding:8px 10px;background:#fff;font-size:14px}
-.cdv-it .tx{flex:1;white-space:pre-line;line-height:1.35}
+.cdv-it .tx{flex:1;white-space:pre-line;line-height:1.35;background:#3B4850;color:#fff;border-radius:8px;padding:5px 9px;font-weight:700}
 .cdv-it input{width:64px;height:32px;border:1px solid #CCD6DB;border-radius:8px;padding:0 6px}
 .cdv-it button{border:0;background:none;cursor:pointer;font-size:16px}
 .cdv-seg{display:flex;gap:6px;flex-wrap:wrap}
@@ -243,9 +259,10 @@ include_once(G5_PATH.'/head.php');
 </div>
 
 <div class="cd-card" id="cdvNew">
-    <h3 class="ca-h3">새 영상 만들기</h3>
+    <h3 class="ca-h3" id="cdvHd">새 영상 만들기</h3>
+    <div id="cdvEditBar" style="display:none;margin:0 0 12px;padding:12px 14px;border-radius:12px;background:#FFF7E0;border:1px solid #F0D58A;font-size:14px"></div>
     <div class="cdv-grid">
-        <div class="cdv-full"><div class="cdv-drop" id="cdvDrop">🎥 <b>영상 파일을 끌어다 놓거나 눌러서 고르세요</b><br><small>여러 개를 고르면 고른 순서대로 이어 붙여요 · 휴대폰 세로 영상도 돼요</small><input type="file" id="cdvFiles" accept="video/*" multiple hidden></div><div class="cdv-files" id="cdvList"></div></div>
+        <div class="cdv-full nw"><div class="cdv-drop" id="cdvDrop">🎥 <b>영상 파일을 끌어다 놓거나 눌러서 고르세요</b><br><small>여러 개를 고르면 고른 순서대로 이어 붙여요 · 휴대폰 세로 영상도 돼요</small><input type="file" id="cdvFiles" accept="video/*" multiple hidden></div><div class="cdv-files" id="cdvList"></div></div>
         <label>현장명 <small>(왼쪽 위 윗줄 · 썸네일)</small><input class="ca-input" id="o_title" placeholder="예) 송도 한내들 센트럴리버"></label>
         <label>현장명 아랫줄 <small>(처음 나오는 글 · 장면마다 바꿀 수 있어요)</small><input class="ca-input" id="o_label2" placeholder="예) 84㎡A 견본주택"></label>
         <label>대표번호 <small>(오른쪽 위 액자)</small><input class="ca-input" id="o_phone" value="1688-8559"></label>
@@ -253,14 +270,14 @@ include_once(G5_PATH.'/head.php');
         <label>현장명 바탕색<input class="ca-input" id="o_color" type="color" value="#1F3A5F"></label>
         <label>글꼴 <small>(현장명 · 대표번호 · 큰 글자 · 썸네일)</small><select class="ca-input" id="o_font"><option value="">나눔고딕 굵게 (기본)</option></select></label>
 
-        <div class="cdv-full"><span class="cdv-h">🎙 목소리 · 자막</span>
+        <div class="cdv-full nw"><span class="cdv-h">🎙 목소리 · 자막</span>
             <div class="cdv-vs" id="cdvVoice">
                 <label class="on"><input type="radio" name="vo" value="orig" checked>🎙 원래 목소리 + 자동 자막<small>찍을 때 한 말을 글자로 바꿔 자막으로 넣어요</small></label>
                 <label><input type="radio" name="vo" value="tts">🤖 AI 성우 + 대본 자막<small>적은 대본을 AI 성우가 읽고, 그 글이 자막이 돼요</small></label>
                 <label><input type="radio" name="vo" value="none">🔇 자막 없이<small>원래 소리 그대로</small></label>
             </div>
         </div>
-        <div class="cdv-full" id="cdvTts" style="display:none">
+        <div class="cdv-full nw" id="cdvTts" style="display:none">
             <div class="cdv-grid">
                 <label>AI 성우<select class="ca-input" id="o_tv"><?php foreach ($voices as $v) echo '<option value="'.cdv_h($v['id']).'">'.cdv_h($v['name']).'</option>'; ?></select></label>
                 <label>말 빠르기<select class="ca-input" id="o_rate"><option value="-10%">조금 천천히</option><option value="+0%" selected>보통</option><option value="+10%">조금 빠르게</option><option value="+20%">빠르게</option></select></label>
@@ -268,9 +285,9 @@ include_once(G5_PATH.'/head.php');
                 <label>원래 영상 소리 <small>(AI 성우 뒤에 작게)</small><select class="ca-input" id="o_ov"><option value="0">끄기</option><option value="0.15" selected>작게</option><option value="0.35">조금</option></select></label>
             </div>
         </div>
-        <label>앞 자르기 <small>(초)</small><input class="ca-input" id="o_ts" type="number" min="0" step="0.5" value="0"></label>
-        <label>뒤 자르기 <small>(초)</small><input class="ca-input" id="o_te" type="number" min="0" step="0.5" value="0"></label>
-        <label>배경음악 <small>(선택 · mp3 · 저작권 없는 음악만)</small><input class="ca-input" id="o_bgm" type="file" accept="audio/*"></label>
+        <label class="nw">앞 자르기 <small>(초)</small><input class="ca-input" id="o_ts" type="number" min="0" step="0.5" value="0"></label>
+        <label class="nw">뒤 자르기 <small>(초)</small><input class="ca-input" id="o_te" type="number" min="0" step="0.5" value="0"></label>
+        <label class="nw">배경음악 <small>(선택 · mp3 · 저작권 없는 음악만)</small><input class="ca-input" id="o_bgm" type="file" accept="audio/*"></label>
         <div class="cdv-swbox"><b>앞 · 끝 화면</b><div class="cdv-swrow"><label class="cdv-sw"><input type="checkbox" id="o_intro" checked><span class="cdv-k"></span>표지 화면</label><label class="cdv-sw"><input type="checkbox" id="o_outro" checked><span class="cdv-k"></span>끝 화면 (상담 문의)</label></div></div>
 
         <div class="cdv-full"><span class="cdv-h">✨ AI 제목 · 설명 · 썸네일 글자 <small>(현장 정보만 적으면 검색 키워드형으로 써 줘요 · 고쳐 써도 돼요)</small></span>
@@ -336,7 +353,7 @@ include_once(G5_PATH.'/head.php');
 (function(){
 var TK=<?php echo json_encode($tk) ?>,SELF='video.php',CH=4*1024*1024,$=function(i){return document.getElementById(i);};
 var COLORS={'노랑':'#FFE600','하늘':'#4FE3FF','초록':'#7CFC3A','분홍':'#FF5FC8','빨강':'#FF3030','주황':'#FF9A1F','보라':'#D59BFF','흰색':'#FFFFFF'};
-var files=[],durs=[],urls=[],caps=[],imgs=[],labs=[],aiCaps=[],editIdx=-1;
+var files=[],durs=[],urls=[],caps=[],imgs=[],labs=[],aiCaps=[],editIdx=-1,EDIT=null;
 function post(o,blob){var fd=new FormData();fd.append('tk',TK);for(var k in o)fd.append(k,o[k]);if(blob)fd.append('c',blob,'c');return fetch(SELF,{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.json();});}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function mk(s,def){return esc(s).replace(/\[(노랑|하늘|초록|분홍|빨강|주황|보라|흰색|연두|검정)\]([\s\S]*?)\[\/\]/g,function(m,c,t){return '<span style="color:'+(COLORS[c]||'#8CFF64')+'">'+t+'</span>';});}
@@ -354,7 +371,7 @@ document.querySelectorAll('.cdv-cols').forEach(function(box){
 });
 // 파일 고르기
 function list(){
-  $('cdvList').innerHTML=files.map(function(f,i){return (i+1)+'. '+esc(f.name)+' <small>('+(f.size/1048576).toFixed(1)+'MB'+(durs[i]?' · '+fmt(durs[i]):'')+')</small> <a href="#" data-x="'+i+'" style="color:#C62828">✕</a>';}).join('<br>');
+  $('cdvList').innerHTML=EDIT?'':files.map(function(f,i){return (i+1)+'. '+esc(f.name)+' <small>('+(f.size/1048576).toFixed(1)+'MB'+(durs[i]?' · '+fmt(durs[i]):'')+')</small> <a href="#" data-x="'+i+'" style="color:#C62828">✕</a>';}).join('<br>');
   $('cdvEd').style.display=files.length?'':'none';
 }
 function addFiles(fl){fl.forEach(function(f){var u=URL.createObjectURL(f),i=files.length;files.push(f);urls.push(u);durs.push(0);var v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=function(){durs[files.indexOf(f)]=v.duration||0;list();pvInit();};v.src=u;});list();pvInit();}
@@ -369,8 +386,8 @@ document.querySelectorAll('#cdvVoice input').forEach(function(r){r.addEventListe
 // ---------- 미리보기 (고른 영상을 이어서 재생 · 시간 = 앞 자르기 뺀 영상 시간) ----------
 var pv=$('pv'),cur=-1,playing=false;
 function offs(){var o=[],t=0;durs.forEach(function(d){o.push(t);t+=d||0;});return {o:o,total:t};}
-function ts(){return +$('o_ts').value||0;}
-function mainLen(){var r=offs();return Math.max(0,r.total-ts()-(+$('o_te').value||0));}
+function ts(){return EDIT?0:(+$('o_ts').value||0);}
+function mainLen(){var r=offs();return Math.max(0,r.total-ts()-(EDIT?0:(+$('o_te').value||0)));}
 function nowT(){if(cur<0)return 0;return offs().o[cur]+(pv.currentTime||0)-ts();}
 function loadIdx(i,at,play){if(i!==cur){cur=i;pv.src=urls[i];}var go=function(){pv.currentTime=Math.max(0,at);if(play)pv.play().catch(function(){});};if(pv.readyState>=1)go();else pv.onloadedmetadata=function(){pv.onloadedmetadata=null;go();};}
 function seekTo(t){var r=offs(),g=Math.max(0,t)+ts();for(var i=0;i<files.length;i++){if(g<r.o[i]+(durs[i]||0)||i===files.length-1){loadIdx(i,g-r.o[i],playing);break;}}draw(t);}
@@ -462,27 +479,58 @@ function sendFile(job,f,kind,n,base,span){
   return next();
 }
 $('cdvGo').addEventListener('click',function(){
+  if(EDIT)return redecor(this);
   if(!files.length){alert('영상 파일을 골라 주세요.');return;}
   var vo=document.querySelector('#cdvVoice input:checked').value;
   if(vo==='tts'&&!$('o_script').value.trim()){alert('AI 성우 대본을 적어 주세요.');return;}
   saveDef();
   var opts={title:$('o_title').value.trim(),label2:$('o_label2').value.trim(),phone:$('o_phone').value.trim(),phone_top:$('o_ptop').value.trim(),color:$('o_color').value,font:$('o_font').value,
     voice:vo,script:$('o_script').value,tts_voice:$('o_tv').value,tts_rate:$('o_rate').value,orig_vol:+$('o_ov').value,trim_start:ts(),trim_end:+$('o_te').value||0,intro:$('o_intro').checked,outro:$('o_outro').checked,
-    captions:caps,images:imgs.map(function(m,i){return {s:m.s,e:m.e,n:i};}),label_changes:labs,thumb_text:$('o_thumb').value.trim(),
+    captions:caps,images:imgN(),label_changes:labs,thumb_text:$('o_thumb').value.trim(),
     yt:{title:$('y_title').value.trim(),shorts_title:$('y_stitle').value.trim(),desc:$('y_desc').value.trim(),tags:$('y_tags').value.trim()}};
   if(vo!=='tts')delete opts.orig_vol;
   var btn=this;btn.disabled=true;var job,bgm=$('o_bgm').files[0];
   post({act:'new'}).then(function(j){if(!j.ok)throw new Error(j.msg);job=j.job;
     var p=Promise.resolve(),n=files.length+(bgm?1:0)+imgs.length,span=90/n,k=0;
     files.forEach(function(f,i){p=p.then(function(){return sendFile(job,f,'clip',i,(k++)*span,span);});});
-    imgs.forEach(function(m,i){p=p.then(function(){return sendFile(job,m.file,'img',i,(k++)*span,span);});});
+    imgs.forEach(function(m){p=p.then(function(){return sendFile(job,m.file,'img',m.n,(k++)*span,span);});});
     if(bgm)p=p.then(function(){return sendFile(job,bgm,'bgm',0,(k++)*span,span);});
     return p;})
   .then(function(){prog(95,'🎬 만들기 시작…');return post({act:'start',job:job,opts:JSON.stringify(opts),names:files.map(function(f){return f.name;}).join(', ')});})
   .then(function(j){if(!j.ok)throw new Error(j.msg);prog(100,'✅ 영상 서버가 만들기 시작했어요. 아래 목록에서 진행 상황을 볼 수 있어요 (이 창을 닫아도 계속 만들어요)');setTimeout(function(){location.reload();},1800);})
   .catch(function(e){alert(e.message||'끊겼어요. 다시 해 주세요.');btn.disabled=false;});
 });
-window.addEventListener('beforeunload',function(e){if((caps.length||imgs.length)&&!$('cdvGo').disabled){e.preventDefault();e.returnValue='';}});
+// 이미지 번호: 예전에 넣은 건 그대로, 새로 넣은 건 다음 번호
+function imgN(){var mx=-1;imgs.forEach(function(m){if(m.n!==undefined)mx=Math.max(mx,m.n);});imgs.forEach(function(m){if(m.n===undefined)m.n=++mx;});return imgs.map(function(m){return {s:m.s,e:m.e,n:m.n};});}
+function decorOpts(){return {title:$('o_title').value.trim(),label2:$('o_label2').value.trim(),phone:$('o_phone').value.trim(),phone_top:$('o_ptop').value.trim(),color:$('o_color').value,font:$('o_font').value,
+  intro:$('o_intro').checked,outro:$('o_outro').checked,captions:caps,images:imgN(),label_changes:labs,thumb_text:$('o_thumb').value.trim(),
+  yt:{title:$('y_title').value.trim(),shorts_title:$('y_stitle').value.trim(),desc:$('y_desc').value.trim(),tags:$('y_tags').value.trim()}};}
+// ---------- 만든 영상 고치기 (글자 · 이미지 · 대표번호 · 썸네일 · 유튜브 글) ----------
+function editLoad(job,o){
+  EDIT={job:job};document.querySelector('.cdv').classList.add('ed');
+  var v=function(id,x){$(id).value=x||'';};
+  v('o_title',o.title);v('o_label2',o.label2);v('o_phone',o.phone);v('o_ptop',o.phone_top);$('o_color').value=o.color||'#1F3A5F';
+  if(o.font){var has=[].some.call($('o_font').options,function(op){return op.value===o.font;});if(!has)$('o_font').insertAdjacentHTML('beforeend','<option>'+esc(o.font)+'</option>');}$('o_font').value=o.font||'';fontPreview();
+  $('o_intro').checked=o.intro!==false;$('o_outro').checked=o.outro!==false;v('o_thumb',o.thumb_text);
+  var y=o.yt||{};v('y_title',y.title);v('y_stitle',y.shorts_title);v('y_desc',y.desc);v('y_tags',y.tags);
+  caps=JSON.parse(JSON.stringify(o.captions||[]));labs=JSON.parse(JSON.stringify(o.label_changes||[]));
+  imgs=(o.images||[]).map(function(m){var nn=('0'+m.n).slice(-2);return {s:m.s,e:m.e,n:m.n,name:'넣었던 이미지 '+(m.n+1),url:fileUrl(job,'img'+nn+'.bin')};});
+  files=[{name:'만든 영상',size:0}];urls=[fileUrl(job,'src.mp4')];durs=[0];cur=-1;
+  var t=document.createElement('video');t.preload='metadata';t.onloadedmetadata=function(){durs[0]=t.duration||0;pvInit();draw();};t.src=urls[0];
+  $('cdvHd').textContent='✏️ 만든 영상 고치기';
+  $('cdvEditBar').style.display='';$('cdvEditBar').innerHTML='✏️ <b>'+esc(o.title||'(제목 없음)')+'</b> 고치는 중이에요 · 글자 · 이미지 · 현장명 · 대표번호 · 썸네일 · 유튜브 글을 고치고, 넣은 건 🗑 로 뺄 수 있어요 (목소리 · 자막은 그대로) <button type="button" class="cd-btn cd-btn-line" id="edCancel" style="height:32px;margin-left:6px">고치기 그만</button>';
+  $('edCancel').onclick=function(){location.reload();};
+  $('cdvGo').textContent='🔁 고친 대로 다시 만들기';$('cdvGo').disabled=false;
+  list();pvInit();drawItems();draw();$('cdvNew').scrollIntoView({behavior:'smooth'});
+}
+function redecor(btn){
+  btn.disabled=true;var opts=decorOpts(),nw=imgs.filter(function(m){return m.file;}),p=Promise.resolve(),k=0,span=90/Math.max(1,nw.length);
+  nw.forEach(function(m){p=p.then(function(){return sendFile(EDIT.job,m.file,'img',m.n,(k++)*span,span);});});
+  p.then(function(){prog(95,'🔁 다시 만들기 시작…');return post({act:'redecor',job:EDIT.job,opts:JSON.stringify(opts)});})
+   .then(function(j){if(!j.ok)throw new Error(j.msg);prog(100,'✅ 고친 대로 다시 만들기 시작했어요 (목소리 · 자막은 그대로라 더 빨라요)');EDIT=null;setTimeout(function(){location.reload();},1500);})
+   .catch(function(e){alert(e.message||'끊겼어요. 다시 해 주세요.');btn.disabled=false;});
+}
+window.addEventListener('beforeunload',function(e){if(!EDIT&&(caps.length||imgs.length)&&!$('cdvGo').disabled){e.preventDefault();e.returnValue='';}});
 
 // ---------- 목록 · 진행 상황 ----------
 function fileUrl(job,n,dl){return SELF+'?act=file&job='+job+'&name='+n+(dl?'&dl=1':'');}
@@ -495,7 +543,8 @@ function render(box,j){
    +'<div><b>📱 쇼츠</b><video controls preload="metadata" src="'+fileUrl(job,'shorts.mp4')+'" poster="'+fileUrl(job,'thumb_shorts.jpg')+'" style="max-height:420px"></video>'
    +'<div class="cdv-btns"><a class="cd-btn cd-btn-main" href="'+fileUrl(job,'shorts.mp4',1)+'">⬇ 쇼츠</a><a class="cd-btn cd-btn-line" href="'+fileUrl(job,'thumb_shorts.jpg',1)+'">⬇ 쇼츠 표지</a></div></div></div>'
    +(j.opts&&j.opts.voice!=='none'?'<details class="cdv-subs" style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">✏️ 자막 고치기 <small style="font-weight:400;color:#8A979E">(한 줄 = 자막 한 장면 · 고친 뒤 [다시 만들기])</small></summary><textarea></textarea><div class="cdv-btns"><button class="cd-btn cd-btn-main" data-re>🔁 자막 고쳐서 다시 만들기</button></div></details>':'')
-   +'<div class="cdv-btns"><button class="cd-btn cd-btn-line" data-del style="color:#C62828">🗑 지우기</button>'+(j.took?'<small style="color:#8A979E;align-self:center">만드는 데 '+Math.round(j.took/60*10)/10+'분</small>':'')+'</div>';
+   +'<div class="cdv-btns"><button class="cd-btn cd-btn-main" data-edit>🎨 글자 · 이미지 고쳐서 다시 만들기</button><button class="cd-btn cd-btn-line" data-del style="color:#C62828">🗑 지우기</button>'+(j.took?'<small style="color:#8A979E;align-self:center">만드는 데 '+Math.round(j.took/60*10)/10+'분</small>':'')+'</div>';
+  box._opts=j.opts||{};
   var ta=st.querySelector('textarea');
   if(ta)fetch(fileUrl(job,'subs.json')).then(function(r){return r.json();}).then(function(s){box._subs=s;ta.value=s.map(function(x){return x.t;}).join('\n');}).catch(function(){});
   return false;
@@ -504,6 +553,7 @@ function poll(box){post({act:'status',job:box.dataset.job}).then(function(j){if(
 document.querySelectorAll('.cdv-job').forEach(poll);
 $('cdvJobs').addEventListener('click',function(e){
   var box=e.target.closest('.cdv-job');if(!box)return;var job=box.dataset.job;
+  if(e.target.matches('[data-edit]')){if(EDIT||((caps.length||imgs.length)&&!confirm('지금 만들던 내용은 사라져요. 이 영상을 고칠까요?')))return;editLoad(job,box._opts||{});return;}
   if(e.target.matches('[data-del]')){if(confirm('이 영상을 지울까요? (영상 서버에서도 지워요)'))post({act:'del',job:job}).then(function(){box.remove();});}
   if(e.target.matches('[data-yt]')){fetch(fileUrl(job,'youtube.txt')).then(function(r){return r.text();}).then(function(t){navigator.clipboard.writeText(t).then(function(){e.target.textContent='✅ 복사됨';});});}
   if(e.target.matches('[data-re]')){

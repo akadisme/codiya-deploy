@@ -5,7 +5,7 @@
   GET  /voices                       AI 성우 목록
   POST /upload?job=&kind=clip|bgm|img&n=&seq=&last=   파일 조각 올리기 (seq 0 이면 새로)
   POST /start?job=      (json 설정)  만들기 시작
-  POST /rerender?job=   (json {subs})  자막 고쳐서 다시 만들기
+  POST /rerender?job=   (json {subs} 또는 {opts, stage:'decor'})  자막 · 꾸미기 고쳐서 다시 만들기
   GET  /status?job=
   GET  /file?job=&name=              결과 파일 받기
   POST /delete?job=
@@ -150,8 +150,10 @@ class H(BaseHTTPRequestHandler):
                 return self.err('자막이 이상해요')
             if isinstance(b.get('opts'), dict):
                 j['opts'].update(b['opts'])
-            j['opts']['subs_edit'] = b.get('subs')
-            j.update(status='queued', step='순서 기다리는 중', progress=0, stage='render', err='')
+            if 'subs' in b:
+                j['opts']['subs_edit'] = b.get('subs')
+            stage = 'decor' if b.get('stage') == 'decor' else 'render'
+            j.update(status='queued', step='순서 기다리는 중', progress=0, stage=stage, err='')
             write_job(d, j)
             return self.ok()
         if p == '/status':
@@ -162,18 +164,44 @@ class H(BaseHTTPRequestHandler):
             return self.ok(job=j)
         if p == '/file':
             name = q.get('name', '')
-            if not re.fullmatch(r'[a-z0-9_]+\.(mp4|jpg|png|txt|json|srt)', name):
+            if name == 'src.mp4':  # 고치기 미리보기용: 목소리까지 넣은 원본 (꾸미기 전)
+                f = os.path.join(d, 'work', 'voiced.mp4')
+            elif re.fullmatch(r'img\d{2}\.bin', name):  # 넣었던 이미지
+                f = os.path.join(d, 'in', name)
+            elif re.fullmatch(r'[a-z0-9_]+\.(mp4|jpg|png|txt|json|srt)', name):
+                f = os.path.join(d, 'out', name)
+            else:
                 return self.err('파일 이름')
-            f = os.path.join(d, 'out', name)
             if not os.path.isfile(f):
                 return self.err('파일이 없어요', 404)
             size = os.path.getsize(f)
-            self.send_response(200)
-            self.send_header('Content-Type', OUT_TYPES.get(os.path.splitext(name)[1], 'application/octet-stream'))
-            self.send_header('Content-Length', str(size))
+            a, b = 0, size - 1
+            m = re.match(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '') or '')
+            if m and (m.group(1) or m.group(2)):  # 영상 앞뒤로 옮겨 보기 (부분 받기)
+                if m.group(1):
+                    a = int(m.group(1)); b = min(size - 1, int(m.group(2))) if m.group(2) else size - 1
+                else:
+                    a = max(0, size - int(m.group(2)))
+                if a > b:
+                    self.send_response(416); self.send_header('Content-Range', 'bytes */%d' % size); self.end_headers(); return
+                self.send_response(206)
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (a, b, size))
+            else:
+                self.send_response(200)
+            ct = 'image/jpeg' if name.endswith('.bin') else OUT_TYPES.get(os.path.splitext(name)[1], 'application/octet-stream')
+            self.send_header('Content-Type', ct)
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(b - a + 1))
             self.end_headers()
             with open(f, 'rb') as fp:
-                shutil.copyfileobj(fp, self.wfile, 1024 * 256)
+                fp.seek(a)
+                left = b - a + 1
+                while left > 0:
+                    buf = fp.read(min(262144, left))
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+                    left -= len(buf)
             return
         if p == '/delete' and method == 'POST':
             shutil.rmtree(d, ignore_errors=True)
