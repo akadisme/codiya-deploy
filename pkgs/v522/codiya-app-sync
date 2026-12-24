@@ -1,0 +1,21 @@
+#!/bin/bash
+# 코디야 서버: GitHub(codiya-app builds)에 새 앱이 만들어지면 [앱 받기] 파일(api.codiya.kr/codiya.apk)과 최신 버전(app.json)을 저절로 바꿔요
+# 5분마다 자동 (/etc/cron.d/codiya-app-sync) · 손으로: sudo codiya-app-sync
+REPO=akadisme/codiya-app; PUB=/var/www/api/public; LOG=/var/log/codiya_app_sync.log
+SHA=$(curl -fsS -m 15 "https://api.github.com/repos/$REPO/commits/builds" 2>/dev/null | grep -m1 '"sha"' | sed 's/.*"sha": *"\([0-9a-f]*\)".*/\1/')
+[ -n "$SHA" ] || { [ -t 1 ] && echo "⚠️ GitHub 에 연결이 안 돼요 (잠시 뒤 다시)"; exit 0; }
+V=$(curl -fsS -m 15 "https://raw.githubusercontent.com/$REPO/$SHA/version.json") || exit 0
+NB=$(echo "$V" | grep -o '"build": *[0-9]*' | grep -o '[0-9]*$'); NV=$(echo "$V" | grep -o '"version": *"[^"]*"' | cut -d'"' -f4)
+CB=$(grep -o '"build": *[0-9]*' $PUB/app.json 2>/dev/null | grep -o '[0-9]*$'); CB=${CB:-0}
+if [ -z "$NB" ] || [ "$NB" -le "$CB" ]; then [ -t 1 ] && echo "✅ 이미 최신이에요 (v$NV · build $NB)"; exit 0; fi
+T=$(mktemp); trap 'rm -f "$T"' EXIT
+curl -fsSL -m 300 "https://raw.githubusercontent.com/$REPO/$SHA/codiya-app.apk" -o "$T" || exit 0
+S=$(stat -c %s "$T"); { [ "$S" -gt 3000000 ] && head -c 2 "$T" | grep -q PK; } || { echo "$(date '+%F %T') ❌ 앱 파일 이상 ($S B)" >> $LOG; exit 0; }
+[ -f $PUB/codiya.apk ] && cp -p $PUB/codiya.apk $PUB/codiya.apk.old
+install -m 644 -o www-data -g www-data "$T" $PUB/codiya.apk
+[ -f $PUB/app.json ] && cp -p $PUB/app.json $PUB/app.json.old
+echo "$V" > $PUB/app.json; chown www-data:www-data $PUB/app.json; chmod 644 $PUB/app.json
+rm -f /var/www/html/data/codiya_app_version.json   # 코디야 화면의 버전 기억 지우기 → 바로 새 버전
+echo "$(date '+%F %T') ✅ v$NV (build $NB) 올림 · $((S/1024/1024))MB" >> $LOG
+[ -t 1 ] && echo "✅ 새 앱 v$NV (build $NB) 을 [앱 받기]에 올렸어요"
+exit 0
